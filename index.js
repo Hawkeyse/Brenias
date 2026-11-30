@@ -30,6 +30,9 @@ const User = require('./models/User');
 const Suggestion = require('./models/suggestion');
 const { getLevelFromXP, assignRolesForLevel } = require('./utils');
 const AutomodConfig = require('./models/AutomodConfig');
+const GuessNumber = require('./models/GuessNumber');
+const guessNumberCommand = require('./commands/guessnumber');
+const christmasHuntCommand = require('./commands/christmashunt');
 
 const SUGGESTION_EMOJI = '<:232040suggestion:1569302885668233286>';
 const SUGGESTION_UPVOTE_EMOJI = '<:23646yes:1443367106455539876>';
@@ -354,6 +357,43 @@ const JUDGE_COOLDOWN_MS = 20 * 1000; // at most one judgment per channel per 20s
 client.on('messageCreate', async (message) => {
   if (message.author.bot) return;
 
+  if (message.guild) {
+    const guessMatch = /^(\d{1,3})$/.exec(message.content.trim());
+    if (guessMatch) {
+      const game = await GuessNumber.findOne({
+        guildId: message.guild.id,
+        channelId: message.channel.id,
+        active: true,
+      });
+
+      if (game) {
+        if (!game.started) return;
+
+        const guessedNumber = Number(guessMatch[1]);
+
+        if (guessedNumber === game.targetNumber) {
+          const winnerGame = await GuessNumber.findOneAndUpdate(
+            { _id: game._id, active: true, targetNumber: guessedNumber },
+            { $set: { active: false, winnerId: message.author.id, endedAt: new Date() } },
+            { new: true }
+          );
+
+          if (winnerGame) {
+            await message.channel.send({
+              embeds: [guessNumberCommand.buildWinnerEmbed(message.author, winnerGame.prize)],
+            });
+            await message.channel.send({
+              embeds: [guessNumberCommand.buildGameOverEmbed()],
+            });
+            await guessNumberCommand.lockChannel(message.channel, message.guild);
+          }
+        }
+
+        return;
+      }
+    }
+  }
+
   // Toggle AI
   if (message.content.startsWith('!ai-toggle')) {
     const staffRole = '716731375411134555';
@@ -514,6 +554,14 @@ client.on('messageCreate', async (message) => {
   }
 });
 
+client.on(Events.MessageReactionAdd, async (reaction, user) => {
+  try {
+    await christmasHuntCommand.handleReaction(reaction, user);
+  } catch (error) {
+    console.error('[christmashunt] Reaction handling failed:', error);
+  }
+});
+
 // Verification system is loaded automatically by loadEvents() below
 // (events/memberLogs.js handles join verification)
 
@@ -613,6 +661,24 @@ client.on(Events.InteractionCreate, async interaction => {
   }
 
   if (!interaction.isButton() && !interaction.isModalSubmit()) return;
+
+  if (interaction.isModalSubmit() && interaction.customId === guessNumberCommand.SETUP_MODAL_ID) {
+    try {
+      await guessNumberCommand.submitSetup(interaction);
+    } catch (error) {
+      console.error('[guessnumber] Setup form submission failed:', error);
+      const response = {
+        content: 'I could not set up the game. Please check that I can send messages in this channel and try again.',
+        ephemeral: true,
+      };
+      if (interaction.deferred || interaction.replied) {
+        await interaction.followUp(response).catch(() => {});
+      } else {
+        await interaction.reply(response).catch(() => {});
+      }
+    }
+    return;
+  }
 
   const SUGGESTION_CHANNEL_ID = '1443369626414092518';
 
@@ -791,6 +857,13 @@ client.once(Events.ClientReady, async () => {
   console.log(`✅ Logged in as ${client.user.tag}!`);
   loadCommands();
   loadEvents();
+  try {
+    await mongoose.connection.asPromise();
+    await guessNumberCommand.resumeScheduledGames(client);
+    await christmasHuntCommand.resume(client);
+  } catch (error) {
+    console.error('[startup] Could not restore scheduled games:', error);
+  }
   console.log('🚀 Bot is fully ready!');
 });
 
