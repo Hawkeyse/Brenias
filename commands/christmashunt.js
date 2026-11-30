@@ -9,6 +9,11 @@ const GAME_CHANNEL_ID = '1576966711968665660';
 const ROUND_COUNT = 12;
 const ROUND_DELAY_MS = 24 * 60 * 60 * 1000;
 const MAX_TIMEOUT_MS = 2147483647;
+const ADMIN_ROLE_IDS = [
+  '716731375411134555',
+  '716804233441312841',
+  '813911857924276294',
+];
 const CHRISTMAS_EMOJIS = [
   { id: '1576972653779095552', text: '<:932375candycane:1576972653779095552>' },
   { id: '1576972642857000991', text: '<:789866santaclaus:1576972642857000991>' },
@@ -18,6 +23,13 @@ const CHRISTMAS_EMOJIS = [
   { id: '1576972555800150217', text: '<:8589xmaspink12:1576972555800150217>' },
   { id: '1576972545658458194', text: '<a:5835_aniholidaylights:1576972545658458194>' },
 ];
+
+function hasAdminAccess(interaction) {
+  return Boolean(
+    interaction.memberPermissions?.has(PermissionFlagsBits.Administrator) ||
+    ADMIN_ROLE_IDS.some(roleId => interaction.member?.roles?.cache?.has(roleId))
+  );
+}
 
 function buildRoundEmbed(day) {
   return new EmbedBuilder()
@@ -116,7 +128,7 @@ module.exports = {
   data: new SlashCommandBuilder()
     .setName('christmashunt')
     .setDescription('Manage the 12 Days of Christmas emote hunt.')
-    .setDefaultMemberPermissions(PermissionFlagsBits.Administrator)
+    .setDefaultMemberPermissions(null)
     .addSubcommand(sub =>
       sub.setName('start').setDescription('Open the public game channel and start Day 1.')
     )
@@ -128,8 +140,7 @@ module.exports = {
     ),
 
   async execute(interaction) {
-    if (!interaction.inGuild() ||
-        !interaction.memberPermissions?.has(PermissionFlagsBits.Administrator)) {
+    if (!interaction.inGuild() || !hasAdminAccess(interaction)) {
       return interaction.reply({
         content: 'Only server administrators can manage this event.',
         ephemeral: true,

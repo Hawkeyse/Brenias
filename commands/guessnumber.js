@@ -14,6 +14,18 @@ const GIFT_EMOJI = '<a:286053cyangift:1576972613610242088>';
 const RANGE_EMOJI = '<:636430hash:1577016969004195951>';
 const CLOCK_EMOJI = '<:277007bell:1576972604852412526>';
 const MAX_TIMEOUT_MS = 2147483647;
+const ADMIN_ROLE_IDS = [
+  '716731375411134555',
+  '716804233441312841',
+  '813911857924276294',
+];
+
+function hasAdminAccess(interaction) {
+  return Boolean(
+    interaction.memberPermissions?.has(PermissionFlagsBits.Administrator) ||
+    ADMIN_ROLE_IDS.some(roleId => interaction.member?.roles?.cache?.has(roleId))
+  );
+}
 
 function buildSetupModal() {
   const modal = new ModalBuilder()
@@ -170,11 +182,10 @@ module.exports = {
   data: new SlashCommandBuilder()
     .setName('guessnumber')
     .setDescription('Set up a Guess the Number event.')
-    .setDefaultMemberPermissions(PermissionFlagsBits.Administrator),
+    .setDefaultMemberPermissions(null),
 
   async execute(interaction) {
-    if (!interaction.inGuild() ||
-        !interaction.memberPermissions?.has(PermissionFlagsBits.Administrator)) {
+    if (!interaction.inGuild() || !hasAdminAccess(interaction)) {
       return interaction.reply({
         content: 'Only server administrators can set up this event.',
         ephemeral: true,
@@ -184,8 +195,7 @@ module.exports = {
   },
 
   async submitSetup(interaction) {
-    if (!interaction.inGuild() ||
-        !interaction.memberPermissions?.has(PermissionFlagsBits.Administrator)) {
+    if (!interaction.inGuild() || !hasAdminAccess(interaction)) {
       return interaction.reply({
         content: 'Only server administrators can set up this event.',
         ephemeral: true,
