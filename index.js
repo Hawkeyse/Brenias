@@ -33,6 +33,7 @@ const AutomodConfig = require('./models/AutomodConfig');
 const GuessNumber = require('./models/GuessNumber');
 const guessNumberCommand = require('./commands/guessnumber');
 const christmasHuntCommand = require('./commands/christmashunt');
+const christmasRolesCommand = require('./commands/christmasroles');
 
 const SUGGESTION_EMOJI = '<:232040suggestion:1569302885668233286>';
 const SUGGESTION_UPVOTE_EMOJI = '<:23646yes:1443367106455539876>';
@@ -660,7 +661,33 @@ client.on(Events.InteractionCreate, async interaction => {
     return;
   }
 
-  if (!interaction.isButton() && !interaction.isModalSubmit()) return;
+  if (!interaction.isButton() && !interaction.isModalSubmit() && !interaction.isStringSelectMenu()) return;
+
+  if (interaction.isStringSelectMenu() && interaction.customId === christmasRolesCommand.SELECT_CUSTOM_ID) {
+    try {
+      await christmasRolesCommand.handleSelection(interaction);
+    } catch (error) {
+      console.error('[christmasroles] Role picker interaction failed:', error);
+      const response = {
+        embeds: [christmasRolesCommand.buildNoticeEmbed(
+          'Could not update role',
+          'Please try again or ask an administrator to check the bot’s role permissions.',
+          0xED4245
+        )],
+        ephemeral: true,
+      };
+      if (interaction.deferred || interaction.replied) {
+        await interaction.editReply(response).catch(replyError => {
+          console.error('[christmasroles] Could not send the error embed:', replyError);
+        });
+      } else {
+        await interaction.reply(response).catch(replyError => {
+          console.error('[christmasroles] Could not send the error embed:', replyError);
+        });
+      }
+    }
+    return;
+  }
 
   if (interaction.isModalSubmit() && interaction.customId === guessNumberCommand.SETUP_MODAL_ID) {
     try {
@@ -861,6 +888,7 @@ client.once(Events.ClientReady, async () => {
     await mongoose.connection.asPromise();
     await guessNumberCommand.resumeScheduledGames(client);
     await christmasHuntCommand.resume(client);
+    await christmasRolesCommand.resume(client);
   } catch (error) {
     console.error('[startup] Could not restore scheduled games:', error);
   }

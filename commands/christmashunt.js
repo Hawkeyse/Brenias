@@ -52,6 +52,13 @@ function buildCompleteEmbed() {
     .setDescription('Thanks for playing the Christmas emote hunt!');
 }
 
+function buildAdminNotice(title, description, color = 0x5865F2) {
+  return new EmbedBuilder()
+    .setColor(color)
+    .setTitle(title)
+    .setDescription(description);
+}
+
 async function postRound(client, gameId) {
   const game = await ChristmasHunt.findOneAndUpdate(
     { _id: gameId, active: true, status: 'preparing' },
@@ -142,7 +149,7 @@ module.exports = {
   async execute(interaction) {
     if (!interaction.inGuild() || !hasAdminAccess(interaction)) {
       return interaction.reply({
-        content: 'Only server administrators can manage this event.',
+        embeds: [buildAdminNotice('Christmas Hunt', 'Only admins and designated staff can manage this event.', 0xED4245)],
         ephemeral: true,
       });
     }
@@ -158,15 +165,22 @@ module.exports = {
       if (existing) {
         if (existing.status === 'preparing') {
           await postRound(interaction.client, existing._id);
-          return interaction.editReply(`Day ${existing.day} is live in <#${GAME_CHANNEL_ID}>.`);
+          await interaction.deleteReply().catch(error => {
+            console.error('[christmashunt] Could not remove the private command acknowledgement:', error);
+          });
+          return;
         }
-        return interaction.editReply('A Christmas emote hunt is already running.');
+        return interaction.editReply({
+          embeds: [buildAdminNotice('Christmas Hunt already running', `Day ${existing.day} is currently ${existing.status}.`)],
+        });
       }
 
       const channel = await interaction.client.channels.fetch(GAME_CHANNEL_ID);
       if (channel?.guildId !== interaction.guildId ||
           !channel?.isTextBased() || !channel.permissionOverwrites) {
-        return interaction.editReply('The configured public game channel could not be found.');
+        return interaction.editReply({
+          embeds: [buildAdminNotice('Game channel unavailable', 'The configured public game channel could not be found.', 0xED4245)],
+        });
       }
 
       await channel.permissionOverwrites.edit(interaction.guild.roles.everyone, {
@@ -204,13 +218,18 @@ module.exports = {
         }
       } catch (error) {
         if (error.code === 11000) {
-          return interaction.editReply('A Christmas emote hunt is already running.');
+          return interaction.editReply({
+            embeds: [buildAdminNotice('Christmas Hunt already running', 'A Christmas emote hunt is already running.')],
+          });
         }
         throw error;
       }
 
       await postRound(interaction.client, game._id);
-      return interaction.editReply(`Day 1 is live in <#${GAME_CHANNEL_ID}>.`);
+      await interaction.deleteReply().catch(error => {
+        console.error('[christmashunt] Could not remove the private command acknowledgement:', error);
+      });
+      return;
     }
 
     if (subcommand === 'stop') {
@@ -219,9 +238,12 @@ module.exports = {
         { $set: { active: false, status: 'stopped', nextRoundAt: null } },
         { new: true }
       );
-      return interaction.editReply(
-        stopped ? 'The Christmas emote hunt has been stopped.' : 'There is no active Christmas emote hunt.'
-      );
+      return interaction.editReply({
+        embeds: [buildAdminNotice(
+          stopped ? 'Christmas Hunt stopped' : 'No active hunt',
+          stopped ? 'The Christmas emote hunt has been stopped.' : 'There is no active Christmas emote hunt.'
+        )],
+      });
     }
 
     const game = await ChristmasHunt.findOne({
@@ -229,13 +251,17 @@ module.exports = {
       active: true,
     });
     if (!game) {
-      return interaction.editReply('There is no active Christmas emote hunt.');
+      return interaction.editReply({
+        embeds: [buildAdminNotice('No active hunt', 'There is no active Christmas emote hunt.')],
+      });
     }
 
     const status = game.status === 'cooldown'
       ? `Day ${game.day} was won. The next round starts in about a day.`
       : `Day ${game.day} of ${ROUND_COUNT} is ${game.status}.`;
-    return interaction.editReply(status);
+    return interaction.editReply({
+      embeds: [buildAdminNotice('Christmas Hunt status', status)],
+    });
   },
 
   async handleReaction(reaction, user) {
