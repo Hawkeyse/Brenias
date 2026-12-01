@@ -150,15 +150,31 @@ module.exports = {
     ),
 
   async execute(interaction) {
-    if (!interaction.inGuild() || !hasAdminAccess(interaction)) {
+    if (!interaction.inGuild()) {
       return interaction.reply({
-        embeds: [buildAdminNotice('Christmas Hunt', 'Only admins and designated staff can manage this event.', 0xED4245)],
+        embeds: [buildAdminNotice('Christmas Hunt', 'This command can only be used in a server.', 0xED4245)],
+        ephemeral: true,
+      });
+    }
+
+    const subcommand = interaction.options.getSubcommand();
+    const isAuthorized = subcommand === 'reveal'
+      ? interaction.memberPermissions?.has(PermissionFlagsBits.Administrator)
+      : hasAdminAccess(interaction);
+    if (!isAuthorized) {
+      return interaction.reply({
+        embeds: [buildAdminNotice(
+          'Christmas Hunt',
+          subcommand === 'reveal'
+            ? 'Only server administrators can reveal the hidden emote.'
+            : 'Only admins and designated staff can manage this event.',
+          0xED4245
+        )],
         ephemeral: true,
       });
     }
 
     await interaction.deferReply({ ephemeral: true });
-    const subcommand = interaction.options.getSubcommand();
 
     if (subcommand === 'start') {
       const existing = await ChristmasHunt.findOne({
