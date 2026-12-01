@@ -144,6 +144,9 @@ module.exports = {
     )
     .addSubcommand(sub =>
       sub.setName('status').setDescription('Check the current Christmas hunt round.')
+    )
+    .addSubcommand(sub =>
+      sub.setName('reveal').setDescription('Privately reveal the hidden emote for the current round.')
     ),
 
   async execute(interaction) {
@@ -253,6 +256,17 @@ module.exports = {
     if (!game) {
       return interaction.editReply({
         embeds: [buildAdminNotice('No active hunt', 'There is no active Christmas emote hunt.')],
+      });
+    }
+
+    if (subcommand === 'reveal') {
+      const emoji = CHRISTMAS_EMOJIS.find(item => item.id === game.targetEmojiId)
+        || CHRISTMAS_EMOJIS[(game.day - 1) % CHRISTMAS_EMOJIS.length];
+      return interaction.editReply({
+        embeds: [buildAdminNotice(
+          `Day ${game.day} hidden emote`,
+          `The hidden emote for this round is ${emoji.text}.`
+        )],
       });
     }
 
