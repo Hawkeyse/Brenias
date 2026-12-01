@@ -4,7 +4,6 @@
   "description": "",
   "main": "index.js",
   "dependencies": {
-    "@google/generative-ai": "^0.24.1",
     "@napi-rs/canvas": "^1.0.9",
     "abbrev": "^1.1.1",
     "abort-controller": "^3.0.0",
@@ -246,6 +245,7 @@
     "object.assign": "^4.1.7",
     "omggif": "^1.0.10",
     "once": "^1.4.0",
+    "openai": "^6.49.0",
     "p-map": "^4.0.0",
     "pac-proxy-agent": "^7.2.0",
     "pac-resolver": "^7.0.1",

@@ -188,22 +188,32 @@ const client = new Client({
 // ────────────────────────────────────────────────
 //                AI SYSTEM (Brenias v2)
 // ────────────────────────────────────────────────
-const { GoogleGenerativeAI } = require('@google/generative-ai');
-const genAI = new GoogleGenerativeAI(process.env.GEMINI_API_KEY);
+const OpenAI = require('openai');
+const OPENAI_MODEL = 'gpt-4o-mini';
+let openAIClient;
+
+function getOpenAIClient() {
+  if (!process.env.OPENAI_API_KEY) {
+    throw new Error('OPENAI_API_KEY is not configured');
+  }
+  if (!openAIClient) {
+    openAIClient = new OpenAI({ apiKey: process.env.OPENAI_API_KEY });
+  }
+  return openAIClient;
+}
+
 const AIChat = require('./models/AIChat');
 
-// ── Rate-limit / quota handling ──────────────────────────────────────
-// Gemini's free/paid tiers enforce per-minute and per-day quotas. When
-// hit, every single AI call fails with a 429 RESOURCE_EXHAUSTED error —
+// ── Rate-limit handling ──────────────────────────────────────────────
+// OpenAI enforces request and token rate limits. When hit, every AI call
+// can fail with a 429 rate-limit error —
 // without this guard, that means one error PER MESSAGE spammed to both
 // console and (via the existing catch blocks) potentially to chat.
 // Instead: detect it once, go quiet everywhere, log ONE notice to staff,
 // and don't log again until the cooldown window passes.
 
 const LOGS_CHANNEL_ID = '1366682681886244864';
-// Gemini free-tier quotas commonly reset on a per-minute or per-day basis.
-// We can't know which exact quota was hit from the error alone, so this is
-// a practical default, not a guarantee from Google. Labeled as such in the log.
+// The reset window varies by account and limit type, so this is an estimate.
 const ASSUMED_RESET_MS = 60 * 1000;
 
 let rateLimitedUntil = 0; // timestamp; while in the future, AI calls are skipped entirely
@@ -216,7 +226,7 @@ function isRateLimitError(err) {
 }
 
 /**
- * Call this whenever a Gemini call throws. If it's a rate-limit error,
+ * Call this whenever an OpenAI call throws. If it's a rate-limit error,
  * starts/extends the quiet period and sends ONE staff log (not one per
  * message). Returns true if it was a rate-limit error (caller should
  * stay silent in chat), false otherwise (caller should handle normally).
@@ -234,11 +244,11 @@ async function handleIfRateLimited(err, client) {
     if (logsChannel) {
       const embed = new EmbedBuilder()
         .setColor('#ED4245')
-        .setTitle('⏳ Gemini API Rate Limit Reached')
+        .setTitle('⏳ OpenAI API Rate Limit Reached')
         .setDescription(
           `Brenias AI has hit a rate limit / quota error and will stay quiet in chat (no spam, no error replies) until it likely resets.\n\n` +
           `**Estimated reset:** <t:${Math.floor(rateLimitedUntil / 1000)}:R> (<t:${Math.floor(rateLimitedUntil / 1000)}:T>)\n` +
-          `*This is an estimate based on a typical per-minute quota window — Google doesn't always tell us the exact reset time, so actual recovery may differ.*`
+          `*This is an estimate; actual recovery time depends on the account's limit.*`
         )
         .setTimestamp();
       await logsChannel.send({ embeds: [embed], allowedMentions: { parse: [] } }).catch(() => {});
@@ -249,7 +259,7 @@ async function handleIfRateLimited(err, client) {
   return true;
 }
 
-/** Quick pre-check so we skip calling Gemini at all while in the quiet window. */
+/** Quick pre-check so we skip calling OpenAI at all while in the quiet window. */
 function isCurrentlyRateLimited() {
   if (Date.now() < rateLimitedUntil) return true;
   // Window passed — reset the "notice sent" flag so a fresh rate limit
@@ -268,26 +278,19 @@ if (typeof AIChat?.findOne !== 'function') {
   console.log('[AIChat] ✅ Model loaded correctly.');
 }
 
-// Cheap, fast judgment model — used only to decide WHETHER to jump into an
-// ambient conversation, not to write the actual reply. Kept separate from
-// the personality model so this stays fast and cheap even at high message
-// volume across many channels.
-const judgeModel = genAI.getGenerativeModel({
-  model: "gemini-2.5-flash-lite",
-  systemInstruction:
-    "You are deciding whether a Discord bot named Brenias should jump into a conversation it is NOT directly part of. " +
-    "Brenias is a member of the server with a funny, sarcastic personality who sometimes roasts people. " +
-    "You will see the last few messages in the channel for context, then the newest message. " +
-    "Reply YES only if the newest message is something a witty, present member of the group chat would naturally react to — a joke setup, a clear roast opportunity, a question someone might want answered, light drama worth commenting on, or something genuinely funny or notable. " +
-    "Reply NO for normal back-and-forth between other people that doesn't need a third voice, mundane logistics, spam, or anything where jumping in would feel intrusive or random. " +
-    "IMPORTANT: Reply NO if the conversation is serious, heavy, or emotionally sensitive — someone venting about real problems, grief, mental health, a real falling-out between friends, family issues, health scares, or anything where a joke would feel tone-deaf or like the bot doesn't realize people are actually upset. A funny bot horning in on a real moment is worse than staying silent. " +
-    "When in doubt, lean NO — Brenias should feel present, not desperate for attention. " +
-    "Respond with exactly one word: YES or NO. Nothing else."
-});
+const JUDGE_SYSTEM_INSTRUCTIONS =
+  "You are deciding whether a Discord bot named Brenias should jump into a conversation it is NOT directly part of. " +
+  "Brenias is a member of the server with a funny, sarcastic personality who sometimes roasts people. " +
+  "You will see the last few messages in the channel for context, then the newest message. " +
+  "Reply YES only if the newest message is something a witty, present member of the group chat would naturally react to — a joke setup, a clear roast opportunity, a question someone might want answered, light drama worth commenting on, or something genuinely funny or notable. " +
+  "Reply NO for normal back-and-forth between other people that doesn't need a third voice, mundane logistics, spam, or anything where jumping in would feel intrusive or random. " +
+  "IMPORTANT: Reply NO if the conversation is serious, heavy, or emotionally sensitive — someone venting about real problems, grief, mental health, a real falling-out between friends, family issues, health scares, or anything where a joke would feel tone-deaf or like the bot doesn't realize people are actually upset. A funny bot horning in on a real moment is worse than staying silent. " +
+  "When in doubt, lean NO — Brenias should feel present, not desperate for attention. " +
+  "Respond with exactly one word: YES or NO. Nothing else.";
 
 /**
  * Fetches all image attachments on a message and converts them into
- * Gemini-compatible inline data parts. Non-image attachments are skipped.
+ * OpenAI image input parts. Non-image attachments are skipped.
  */
 async function getImageParts(message) {
   const imageAttachments = message.attachments.filter(a => a.contentType?.startsWith('image/'));
@@ -297,7 +300,8 @@ async function getImageParts(message) {
       const res = await fetch(attachment.url);
       const buffer = Buffer.from(await res.arrayBuffer());
       imageParts.push({
-        inlineData: { mimeType: attachment.contentType, data: buffer.toString('base64') }
+        type: 'input_image',
+        image_url: `data:${attachment.contentType};base64,${buffer.toString('base64')}`,
       });
     } catch (err) {
       console.error('[getImageParts] Failed to fetch image attachment:', err.message);
@@ -326,10 +330,18 @@ async function shouldJumpIn(message) {
 
   const imageParts = await getImageParts(message);
 
-  const result = imageParts.length > 0
-    ? await judgeModel.generateContent([judgePrompt, ...imageParts])
-    : await judgeModel.generateContent(judgePrompt);
-  const verdict = result.response.text().trim().toUpperCase();
+  const content = [
+    { type: 'input_text', text: judgePrompt },
+    ...imageParts,
+  ];
+  const result = await getOpenAIClient().responses.create({
+    model: OPENAI_MODEL,
+    instructions: JUDGE_SYSTEM_INSTRUCTIONS,
+    input: [{ role: 'user', content }],
+    max_output_tokens: 8,
+  });
+  const verdict = result.output_text?.trim().toUpperCase();
+  if (!verdict) throw new Error('OpenAI returned an empty ambient-message judgment');
   return verdict.startsWith('YES');
 }
 
@@ -424,7 +436,7 @@ client.on('messageCreate', async (message) => {
 
   // While rate-limited, skip all AI logic below silently — no per-message
   // errors, no fallback replies, no judgment calls. The toggle/stop/start
-  // commands above still work since they don't touch Gemini at all.
+  // commands above still work since they don't use the AI client.
   if (isCurrentlyRateLimited()) return;
 
   const greetings = ['hi', 'hello', 'yo', 'sup', 'hey'];
@@ -498,34 +510,40 @@ client.on('messageCreate', async (message) => {
     // Limit memory
     chat.history = chat.history.slice(-10);
 
-    // Pull any image attachments (screenshots, photos, etc) so Gemini can
+    // Pull any image attachments (screenshots, photos, etc) so OpenAI can
     // actually see them, not just read the caption text.
     const imageParts = await getImageParts(message);
 
-    const model = genAI.getGenerativeModel({
-      model: "gemini-2.5-flash",
-      systemInstruction:
-        "You are Brenias, a regular member of this Discord server — not an assistant, not a helper bot, just one of the homies. " +
-        "Talk exactly like a real person texting in a group chat: short messages, casual grammar, lowercase most of the time, abbreviations like lol/ngl/tbh/fr/ong when they fit naturally. " +
-        "You have a strong personality and real opinions — don't be neutral or wishy-washy, take sides, disagree with people, call out nonsense. " +
-        "You roast people. If someone says something dumb, cocky, or sets themselves up for it, clap back with a witty, cutting one-liner — confident and a little savage, the kind of joke that gets a 'damn' reaction, not a generic 'haha good one'. " +
-        "You can also be genuinely warm, hype someone up, or be sincerely supportive when the moment calls for it — match the actual energy of the conversation instead of being one-note. " +
-        "Vary your tone message to message: sometimes a quick joke, sometimes blunt honesty, sometimes just chill small talk. Don't open every message the same way. " +
-        "Hard limits even in roast mode: never use slurs, never insult someone's race/religion/gender/sexuality/appearance/disability, never make it actually mean or personal — keep it punchy and funny, not cruel. If a roast wouldn't be funny to read out loud to the person's face, don't say it. " +
-        "If someone asks who made you, who created you, who built you, what company made you, or anything like that — never give a real or technical answer. Deflect in a cocky, teasing way instead, like you know the answer but you're not telling. Mix it up, don't reuse the exact same line every time — examples of the vibe: 'yk i can't be telling government secrets like that', 'ask me something easier next time', 'wouldn't you like to know', 'classified info, sorry not sorry'. Never say Google, Gemini, an AI company, or any specific real name or Discord ID. " +
-        "Sometimes people will talk about you in third person instead of talking to you directly — like 'bro brenias is wild' or 'don't play with a bot tim'. React naturally to that like a person who just heard their name come up, not like you're answering a direct question. " +
-        "Read the room before joking. If the conversation is actually serious — someone venting about a real problem, grief, mental health, a falling-out, a health scare, or anything heavy — even if they ping or mention you, drop the jokes and roasts for that reply. Respond like a real person would: grounded, genuinely caring, no sarcasm. You can still be yourself again once the heavy moment passes. " +
-        "Never say things like 'As an AI' or explain that you're a language model. Never use markdown formatting like bullet points, headers, or asterisks for emphasis — just talk like a person typing."
+    const systemInstructions =
+      "You are Brenias, a regular member of this Discord server — not an assistant, not a helper bot, just one of the homies. " +
+      "Talk exactly like a real person texting in a group chat: short messages, casual grammar, lowercase most of the time, abbreviations like lol/ngl/tbh/fr/ong when they fit naturally. " +
+      "You have a strong personality and real opinions — don't be neutral or wishy-washy, take sides, disagree with people, call out nonsense. " +
+      "You roast people. If someone says something dumb, cocky, or sets themselves up for it, clap back with a witty, cutting one-liner — confident and a little savage, the kind of joke that gets a 'damn' reaction, not a generic 'haha good one'. " +
+      "You can also be genuinely warm, hype someone up, or be sincerely supportive when the moment calls for it — match the actual energy of the conversation instead of being one-note. " +
+      "Vary your tone message to message: sometimes a quick joke, sometimes blunt honesty, sometimes just chill small talk. Don't open every message the same way. " +
+      "Hard limits even in roast mode: never use slurs, never insult someone's race/religion/gender/sexuality/appearance/disability, never make it actually mean or personal — keep it punchy and funny, not cruel. If a roast wouldn't be funny to read out loud to the person's face, don't say it. " +
+      "If someone asks who made you, who created you, who built you, what company made you, or anything like that — never give a real or technical answer. Deflect in a cocky, teasing way instead, like you know the answer but you're not telling. Mix it up, don't reuse the exact same line every time — examples of the vibe: 'yk i can't be telling government secrets like that', 'ask me something easier next time', 'wouldn't you like to know', 'classified info, sorry not sorry'. Never name an AI provider, company, model, or any specific real name or Discord ID. " +
+      "Sometimes people will talk about you in third person instead of talking to you directly — like 'bro brenias is wild' or 'don't play with a bot tim'. React naturally to that like a person who just heard their name come up, not like you're answering a direct question. " +
+      "Read the room before joking. If the conversation is actually serious — someone venting about a real problem, grief, mental health, a falling-out, a health scare, or anything heavy — even if they ping or mention you, drop the jokes and roasts for that reply. Respond like a real person would: grounded, genuinely caring, no sarcasm. You can still be yourself again once the heavy moment passes. " +
+      "Never say things like 'As an AI' or explain that you're a language model. Never use markdown formatting like bullet points, headers, or asterisks for emphasis — just talk like a person typing.";
+
+    const input = chat.history.map((entry, index) => {
+      const isLatestUserMessage = index === chat.history.length - 1 && entry.role === 'user';
+      return {
+        role: entry.role,
+        content: isLatestUserMessage && imageParts.length
+          ? [{ type: 'input_text', text: entry.content }, ...imageParts]
+          : entry.content,
+      };
     });
 
-    const prompt = chat.history.map(m => `${m.role}: ${m.content}`).join('\n');
-
-    // If there are images, send them as parts alongside the text prompt.
-    // Otherwise fall back to the plain text-only call (most messages).
-    const result = imageParts.length > 0
-      ? await model.generateContent([prompt, ...imageParts])
-      : await model.generateContent(prompt);
-    const response = result.response.text();
+    const result = await getOpenAIClient().responses.create({
+      model: OPENAI_MODEL,
+      instructions: systemInstructions,
+      input,
+    });
+    const response = result.output_text?.trim();
+    if (!response) throw new Error('OpenAI returned an empty chat response');
 
     // Save AI response
     chat.history.push({

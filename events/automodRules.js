@@ -15,7 +15,7 @@
 // without actually re-pinging everyone/here/roles itself.
 
 const { Events, EmbedBuilder } = require('discord.js');
-const { GoogleGenerativeAI } = require('@google/generative-ai');
+const OpenAI = require('openai');
 const AutomodConfig = require('../models/AutomodConfig');
 const Violation = require('../models/Violation');
 
@@ -27,28 +27,42 @@ const ADVERTISING_CHANNEL_ID = '717749000299741356';
 const MASS_MENTION_THRESHOLD = 5;
 
 const NO_PING = { parse: [] }; // belt-and-suspenders: never actually ping anyone/everyone/roles
+const OPENAI_MODEL = 'gpt-4o-mini';
+let openAIClient;
 
-const genAI = new GoogleGenerativeAI(process.env.GEMINI_API_KEY);
+function getOpenAIClient() {
+  if (!process.env.OPENAI_API_KEY) {
+    throw new Error('OPENAI_API_KEY is not configured');
+  }
+  if (!openAIClient) {
+    openAIClient = new OpenAI({ apiKey: process.env.OPENAI_API_KEY });
+  }
+  return openAIClient;
+}
 
 // Cheap judgment model for the rules that need human-style reading
 // (harassment, discrimination, impersonation, art theft, off-topic
 // trolling). This NEVER triggers an action — only a flag for staff.
-const rulesJudgeModel = genAI.getGenerativeModel({
-  model: "gemini-2.5-flash-lite",
-  systemInstruction:
-    "You are a moderation assistant for a Discord server. You will be shown a single message and asked whether it likely breaks one of these rules: " +
-    "harassment/insults/bullying/trying to start fights, discrimination or offensive jokes/slurs based on race/religion/gender/sexuality, impersonating staff/admins, claiming someone else's art as your own, or spamming/trolling/off-topic flooding. " +
-    "Be conservative — normal banter, friendly trash talk between people who clearly know each other, and jokes with no real target are NOT violations. Only flag things a reasonable moderator would actually want to look at. " +
-    "Respond in EXACTLY this format and nothing else: " +
-    "First line: YES or NO. " +
-    "If YES, second line: a short category label (Harassment, Discrimination, Impersonation, ArtTheft, Spam/Trolling). " +
-    "If YES, third line: a one-sentence reason."
-});
+const RULES_JUDGE_INSTRUCTIONS =
+  "You are a moderation assistant for a Discord server. You will be shown a single message and asked whether it likely breaks one of these rules: " +
+  "harassment/insults/bullying/trying to start fights, discrimination or offensive jokes/slurs based on race/religion/gender/sexuality, impersonating staff/admins, claiming someone else's art as your own, or spamming/trolling/off-topic flooding. " +
+  "Be conservative — normal banter, friendly trash talk between people who clearly know each other, and jokes with no real target are NOT violations. Only flag things a reasonable moderator would actually want to look at. " +
+  "Respond in EXACTLY this format and nothing else: " +
+  "First line: YES or NO. " +
+  "If YES, second line: a short category label (Harassment, Discrimination, Impersonation, ArtTheft, Spam/Trolling). " +
+  "If YES, third line: a one-sentence reason.";
 
 async function judgeMessageForRules(message) {
   const prompt = `Message from ${message.author.tag}: ${message.content || '(no text content)'}`;
-  const result = await rulesJudgeModel.generateContent(prompt);
-  const lines = result.response.text().trim().split('\n').map(l => l.trim());
+  const result = await getOpenAIClient().responses.create({
+    model: OPENAI_MODEL,
+    instructions: RULES_JUDGE_INSTRUCTIONS,
+    input: prompt,
+    max_output_tokens: 100,
+  });
+  const response = result.output_text?.trim();
+  if (!response) throw new Error('OpenAI returned an empty moderation judgment');
+  const lines = response.split('\n').map(l => l.trim());
   if (lines[0]?.toUpperCase() !== 'YES') return null;
   return {
     category: lines[1] || 'Unclear',
